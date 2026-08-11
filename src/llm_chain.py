@@ -12,6 +12,7 @@ Akış:
 """
 
 import os
+import urllib.request
 from typing import List, Dict, Optional, Generator
 from dataclasses import dataclass, field
 
@@ -40,6 +41,16 @@ class RAGResponse:
     is_grounded: bool = True
     groundedness_score: float = 1.0
     is_followup: bool = False
+
+
+# ─── Ollama Durum Kontrolü ────────────────────────────────────────────────────
+def is_ollama_available() -> bool:
+    """Ollama sunucusunun çalışıp çalışmadığını kontrol et."""
+    try:
+        urllib.request.urlopen(f"{OLLAMA_BASE_URL}/api/tags", timeout=3)
+        return True
+    except Exception:
+        return False
 
 
 # ─── System Prompt'lar ────────────────────────────────────────────────────────
@@ -110,7 +121,6 @@ RULES:
 # ─── Prompt Templates ─────────────────────────────────────────────────────────
 
 def get_prompt_template_tr() -> ChatPromptTemplate:
-    """Türkçe prompt template'i."""
     return ChatPromptTemplate.from_messages([
         ("system", SYSTEM_PROMPT_TR),
         ("human", """{history}
@@ -126,7 +136,6 @@ Lütfen yukarıdaki bağlamı ve sohbet geçmişini kullanarak soruyu yanıtla."
 
 
 def get_prompt_template_en() -> ChatPromptTemplate:
-    """İngilizce prompt template'i."""
     return ChatPromptTemplate.from_messages([
         ("system", SYSTEM_PROMPT_EN),
         ("human", """{history}
@@ -144,31 +153,25 @@ Please answer using the context and conversation history above."""),
 # ─── Yardımcı Fonksiyonlar ───────────────────────────────────────────────────
 
 def _format_context(documents: List[Document]) -> str:
-    """Retrieval edilen doküman parçalarını prompt için formatlar."""
     if not documents:
         return "No documents found. Context is not available."
-
     context_parts = []
     for i, doc in enumerate(documents, 1):
         source = doc.metadata.get("source", "Unknown")
         page = doc.metadata.get("page", "")
         page_info = f" (Page {page})" if page else ""
         context_parts.append(f"--- SOURCE {i}: {source}{page_info} ---\n{doc.page_content}\n")
-
     return "\n".join(context_parts)
 
 
 def _format_sources(documents: List[Document]) -> List[Dict]:
-    """Yanıt için kaynak bilgilerini formatlar."""
     sources = []
     seen = set()
-
     for doc in documents:
         source_key = f"{doc.metadata.get('source', '')}:{doc.page_content[:100]}"
         if source_key in seen:
             continue
         seen.add(source_key)
-
         sources.append({
             "source": doc.metadata.get("source", "Unknown"),
             "page": doc.metadata.get("page", ""),
@@ -176,15 +179,12 @@ def _format_sources(documents: List[Document]) -> List[Dict]:
             "preview": doc.page_content[:300] + ("..." if len(doc.page_content) > 300 else ""),
             "full_content": doc.page_content,
         })
-
     return sources
 
 
 # ─── RAG Chain ────────────────────────────────────────────────────────────────
 
 class RAGChain:
-    """RAG zincirini yöneten ana sınıf."""
-
     def __init__(self, model_name: Optional[str] = None):
         self.model_name = model_name or OLLAMA_MODEL_NAME
         self._retriever: Optional[HybridRetriever] = None
@@ -209,34 +209,50 @@ class RAGChain:
         return self._llm
 
     def query(self, question: str, top_k: Optional[int] = None) -> RAGResponse:
-        """Kullanıcı sorusunu yanıtla — tam RAG pipeline'ı çalıştırır."""
         top_k = top_k or RETRIEVAL_TOP_K
 
-        # 1. Dil algıla
         lang = detect_language(question)
-
-        # 2. Takip sorusu mu?
         is_followup = self._memory.is_followup_question(question)
 
-        # 3. Retrieval
+        # Retrieval
         retriever = self._get_retriever()
         retrieved_docs = retriever.search_hybrid(question, k=top_k)
-
-        # 4. Context hazırla
         context = _format_context(retrieved_docs)
-
-        # 5. History hazırla
         history = self._memory.get_context_string()
 
-        # 6. Prompt seç (dile göre)
+        # Prompt seç
         if lang == "tr":
             prompt = get_prompt_template_tr()
         else:
             prompt = get_prompt_template_en()
 
-        # 7. LLM'den yanıt üret
-        chain = prompt | self._get_llm() | StrOutputParser()
+        # Ollama kontrolü
+        if not is_ollama_available():
+            # Ollama yoksa sadece kaynakları göster
+            sources = _format_sources(retrieved_docs)
+            fallback_msg = {
+                "tr": f"⚠️ **Ollama LLM şu anda kullanılamıyor** ({OLLAMA_BASE_URL})\n\nAncak dokümanlardan ilgili bilgiler bulundu:",
+                "en": f"⚠️ **Ollama LLM is not available** ({OLLAMA_BASE_URL})\n\nHowever, relevant information was found in the documents:",
+            }
+            answer = fallback_msg[lang]
+            if retrieved_docs:
+                for i, doc in enumerate(retrieved_docs, 1):
+                    source = doc.metadata.get("source", "Unknown")
+                    answer += f"\n\n**📄 Kaynak {i}: {source}**\n```\n{doc.page_content[:500]}\n```"
 
+            self._memory.add_user_message(question)
+            self._memory.add_assistant_message(answer, sources)
+
+            return RAGResponse(
+                answer=answer, sources=sources, query=question,
+                model_used="N/A (Ollama not available)",
+                num_chunks_used=len(retrieved_docs),
+                detected_language=lang, is_grounded=True,
+                groundedness_score=0.0, is_followup=is_followup,
+            )
+
+        # LLM'den yanıt üret
+        chain = prompt | self._get_llm() | StrOutputParser()
         try:
             answer = chain.invoke({
                 "context": context,
@@ -245,32 +261,26 @@ class RAGChain:
             })
         except Exception as e:
             error_msg = {
-                "tr": f"LLM hatası: {str(e)}\n\nOllama'nın çalıştığından emin olun:\n```bash\nollama serve\nollama pull {self.model_name}\n```",
-                "en": f"LLM Error: {str(e)}\n\nMake sure Ollama is running:\n```bash\nollama serve\nollama pull {self.model_name}\n```",
+                "tr": f"LLM hatası: {str(e)}\n\n```bash\nollama serve\nollama pull {self.model_name}\n```",
+                "en": f"LLM Error: {str(e)}\n\n```bash\nollama serve\nollama pull {self.model_name}\n```",
             }
             return RAGResponse(
-                answer=error_msg[lang],
-                sources=[], query=question, model_used=self.model_name,
-                detected_language=lang,
+                answer=error_msg[lang], sources=[], query=question,
+                model_used=self.model_name, detected_language=lang,
             )
 
-        # 8. Groundedness kontrolü
+        # Groundedness
         context_text = context if retrieved_docs else ""
         groundedness_result = self._groundedness.check(answer, context_text)
-
-        # 9. Kaynakları formatla
         sources = _format_sources(retrieved_docs)
 
-        # 10. Memory'yi güncelle
+        # Memory güncelle
         self._memory.add_user_message(question)
         self._memory.add_assistant_message(answer, sources)
 
         return RAGResponse(
-            answer=answer,
-            sources=sources,
-            query=question,
-            model_used=self.model_name,
-            num_chunks_used=len(retrieved_docs),
+            answer=answer, sources=sources, query=question,
+            model_used=self.model_name, num_chunks_used=len(retrieved_docs),
             detected_language=lang,
             is_grounded=groundedness_result["is_grounded"],
             groundedness_score=groundedness_result["score"],
@@ -278,7 +288,6 @@ class RAGChain:
         )
 
     def stream_query(self, question: str, top_k: Optional[int] = None) -> Generator:
-        """Akışlı (streaming) yanıt üretir."""
         top_k = top_k or RETRIEVAL_TOP_K
 
         lang = detect_language(question)
@@ -296,9 +305,30 @@ class RAGChain:
 
         sources = _format_sources(retrieved_docs)
 
+        # Ollama yoksa fallback
+        if not is_ollama_available():
+            fallback_msg = {
+                "tr": "⚠️ **Ollama LLM kullanılamıyor.**\n\nDokümanlardan ilgili bilgiler:",
+                "en": "⚠️ **Ollama LLM is not available.**\n\nRelevant information from documents:",
+            }
+            full_response = fallback_msg[lang]
+            if retrieved_docs:
+                for i, doc in enumerate(retrieved_docs, 1):
+                    full_response += f"\n\n**📄 Kaynak {i}: {doc.metadata.get('source', 'Unknown')}**\n```\n{doc.page_content[:500]}\n```"
+
+            yield {"token": full_response, "done": False}
+            yield {
+                "token": "", "done": True,
+                "sources": sources, "num_chunks": len(retrieved_docs),
+                "model": "N/A", "language": lang,
+                "is_grounded": True, "groundedness_score": 0.0,
+                "is_followup": is_followup,
+            }
+            return
+
+        # Streaming yanıt
         full_response = ""
         llm = self._get_llm()
-
         for chunk in llm.stream(prompt.format_messages(
             context=context, question=question, history=history
         )):
@@ -309,38 +339,30 @@ class RAGChain:
         self._memory.add_user_message(question)
         self._memory.add_assistant_message(full_response, sources)
 
-        # Kaynak bilgilerini ekle
+        # Kaynak bilgileri
         sources_text = ""
         if sources:
             sources_text += "\n\n---\n"
-            if lang == "tr":
-                sources_text += "**📚 Kullanılan Kaynaklar:**\n"
-            else:
-                sources_text += "**📚 Sources Used:**\n"
+            sources_text += "**📚 Kullanılan Kaynaklar:**\n" if lang == "tr" else "**📚 Sources Used:**\n"
             for i, src in enumerate(sources, 1):
                 sources_text += f"{i}. `{src['source']}`\n"
 
-        # Groundedness bilgisi
+        # Groundedness
         context_text = context if retrieved_docs else ""
         groundedness = self._groundedness.check(full_response, context_text)
 
         yield {
-            "token": sources_text,
-            "done": True,
-            "sources": sources,
-            "num_chunks": len(retrieved_docs),
-            "model": self.model_name,
-            "language": lang,
+            "token": sources_text, "done": True,
+            "sources": sources, "num_chunks": len(retrieved_docs),
+            "model": self.model_name, "language": lang,
             "is_grounded": groundedness["is_grounded"],
             "groundedness_score": groundedness["score"],
             "is_followup": is_followup,
         }
 
     def clear_memory(self):
-        """Sohbet geçmişini temizle."""
         self._memory.clear()
 
 
 def get_rag_chain(model_name: Optional[str] = None) -> RAGChain:
-    """RAGChain singleton instance'ı döndürür."""
     return RAGChain(model_name=model_name)

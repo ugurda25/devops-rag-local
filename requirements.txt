@@ -10,3 +10,4 @@ ollama>=0.3.0
 unstructured>=0.14.0
 fastapi>=0.115.0
 uvicorn>=0.34.0
+torch>=2.0.0

@@ -8,11 +8,39 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
+[![Streamlit Cloud](https://img.shields.io/badge/Deploy-Streamlit%20Cloud-FF4B4B?logo=streamlit&logoColor=white)](https://share.streamlit.io/)
+
 > **Tamamen yerel çalışan, internet bağlantısına ihtiyaç duymayan, teknik dokümanlar (PDF, Markdown, TXT) üzerinden arama yapıp çözüm önerileri ve terminal komutları sunan profesyonel bir RAG (Retrieval-Augmented Generation) sistemi.**
 
 ---
 
-## 🖥️ Canlı Demo
+## ☁️ Streamlit Cloud'a Deploy
+
+Bu proje [Streamlit Community Cloud](https://share.streamlit.io/) üzerinde ücretsiz olarak çalıştırılabilir.
+
+### Deploy Adımları
+
+1. GitHub hesabınızda bu depoyu fork edin
+2. [Streamlit Community Cloud](https://share.streamlit.io/) adresine gidin
+3. "New app" butonuna tıklayın
+4. Repository: `devops-rag-local` seçin
+5. Main file path: `app.py` yazın
+6. "Deploy" butonuna tıklayın
+
+### Cloud Modu Hakkında
+
+Streamlit Cloud'da Ollama LLM çalışmaz (yerel sunucu gerekir). Cloud modunda:
+- ✅ Arayüz çalışır
+- ✅ Doküman yükleme çalışır
+- ✅ Vektör arama çalışır (ChromaDB)
+- ⚠️ LLM yanıtı üretmez (Ollama bulunamadı uyarısı gösterilir)
+- ✅ Kaynaklar yine de gösterilir
+
+**Tam çalışması için:** Kendi Ollama sunucunuzu URL'sini `OLLAMA_BASE_URL` ortam değişkeni olarak ayarlayın.
+
+---
+
+## 🖥️ Canlı Demo (Yerel)
 
 | Demo | URL |
 |------|-----|
